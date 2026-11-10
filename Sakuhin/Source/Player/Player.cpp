@@ -22,10 +22,6 @@ namespace
 
     // 空中挙動
     constexpr float kFallingGravityScale = 0.30f;
-    constexpr float kJumpRiseAnimDuration = 0.35f;
-    constexpr float kJumpFallAnimDuration = 0.70f;
-    constexpr float kJumpLandingAnimDuration = 0.20f;
-    constexpr float kJumpFallHoldFrame = 30.0f;
 
     // 行動中の微移動量
     constexpr float kDodgeMoveScale = 1.32f;
@@ -45,7 +41,7 @@ namespace
 
     // 攻撃後隙
     constexpr float kNormalAttackRecoveryDuration = 0.18f;
-    constexpr float kDodgeAttackRecoveryDuration = 0.30f;
+    constexpr float kDodgeAttackRecoveryDuration = 0.50f;
 
     // 三段目コンボの当たり判定遅延（3段目再生中に確実に当たり判定が出る値）
     constexpr float kThirdComboHitDelay = 0.50f;
@@ -175,6 +171,9 @@ Player::Player()
     , prevComboStepForHitbox_(0)
     , prevComboStepForAirFloat_(0)
     , previousKeyInput_(0)
+    , isDodgeMirrorActive_(false)
+    , isBackDodgeFlipActive_(false)
+    , isDodgeAttackMotionActive_(false)
 {
 }
 
@@ -214,6 +213,9 @@ void Player::Initialize()
     prevComboStepForAirFloat_ = 0;
     previousMouseInput_ = 0;
     previousKeyInput_ = 0;
+    isDodgeMirrorActive_ = false;
+    isBackDodgeFlipActive_ = false;
+    isDodgeAttackMotionActive_ = false;
 }
 
 // モデル読み込み
@@ -270,15 +272,32 @@ bool Player::LoadModel(const TCHAR* modelPath)
 }
 
 // 毎フレーム更新（入力・物理・アニメ・モデル同期）
-void Player::Update(float cameraYaw)
+void Player::Update(float cameraYaw, bool isLockOnActive)
 {
     const float deltaTime = 1.0f / 60.0f;
     bool animationUpdatedInAction = false;
     bool airPhysicsApplied = false;
     bool landedThisFrame = false;
+    // 回避攻撃後隙をこのフレームで確定したかどうかを保持する
+    bool appliedDodgeAttackRecoveryThisFrame = false;
     const bool wasAttackingAtFrameStart = attack_.IsAttacking() || comboStep_ > 0;
+    // ロックオン中の向き再同期に使うため、フレーム開始時の行動中状態を保持する
+    const bool wasInActionAtFrameStart = isDodging_ || isJumping_ || wasAttackingAtFrameStart;
+    // 行動遷移直後の1フレームだけ反転を保持するためのフラグ
+    bool forceLockOnFlipThisFrame = false;
     // StrongAttack は通常強攻撃ではなくダッシュ攻撃として使う
     const bool isDashAttackActiveAtFrameStart = attack_.GetCurrentAttack() == AttackType::StrongAttack && comboStep_ == 0;
+
+    // ロックオン移動アニメ中だけ、見た目の向きを180度反転して表示補正する
+    // ロックオン向き補正を含む描画ヨー角はアニメ管理側へ委譲する
+    auto GetRenderRotationY = [this, isLockOnActive, &forceLockOnFlipThisFrame]()
+    {
+        return playerAnimation_.GetRenderRotationY(
+            modelRotationY_,
+            isLockOnActive,
+            isDodging_,
+            forceLockOnFlipThisFrame);
+    };
 
     // コンボ段ごとの経過時間を更新（段が変わったら0に戻す）
     if (comboStep_ > 0)
@@ -365,43 +384,6 @@ void Player::Update(float cameraYaw)
         }
     };
 
-    // ジャンプ後半（落下区間）を再生して30F付近で停止
-    auto PlayJumpFallHalf = [this]()
-    {
-        const int jumpAnimIndex = playerAnimation_.GetJumpAnimIndex();
-        const float jumpTotal = playerAnimation_.GetAnimTotalTime(jumpAnimIndex);
-        const float jumpHalf = (jumpTotal > 0.0f) ? (jumpTotal * 0.5f) : 0.0f;
-        float fallStop = kJumpFallHoldFrame;
-        if (fallStop < jumpHalf)
-        {
-            fallStop = jumpHalf;
-        }
-        if (fallStop > jumpTotal)
-        {
-            fallStop = jumpTotal;
-        }
-
-        // 落下区間を指定時間で再生
-        playerAnimation_.PlaySegment(jumpAnimIndex, jumpHalf, fallStop, kJumpFallAnimDuration, false);
-        isFallingAnimActive_ = true;
-    };
-
-    // 30F保持から着地残りモーションを再生
-    auto PlayJumpLandingFromHold = [this]() -> bool
-    {
-        const int jumpAnimIndex = playerAnimation_.GetJumpAnimIndex();
-        const float jumpTotal = playerAnimation_.GetAnimTotalTime(jumpAnimIndex);
-        const float landingStart = (kJumpFallHoldFrame < jumpTotal) ? kJumpFallHoldFrame : jumpTotal;
-        const float landingLength = jumpTotal - landingStart;
-        if (landingLength <= 0.0f)
-        {
-            return false;
-        }
-
-        // 30Fから終端までを短時間で再生
-        return playerAnimation_.PlaySegment(jumpAnimIndex, landingStart, jumpTotal, kJumpLandingAnimDuration, false);
-    };
-
     // 空中物理（上昇/落下）
     auto ApplyAirPhysics = [this, deltaTime]()
     {
@@ -465,17 +447,6 @@ void Player::Update(float cameraYaw)
                     isFollowingAerialTarget_ = false;
                 }
 
-                // 落下アニメは非攻撃時のみ開始する
-                if (!isGrounded_
-                    && verticalVelocity_ < -1.0f
-                    && !isFallingAnimActive_
-                    && !attack_.IsAttacking()
-                    && comboStep_ == 0
-                    && modelHandle_ >= 0)
-                {
-                    PlayJumpFallHalf();
-                }
-
                 ClampToGround();
 
                 if (isGrounded_)
@@ -498,14 +469,42 @@ void Player::Update(float cameraYaw)
                 ClampToGround();
             }
 
-            if (actionTimer_ >= animDuration && !attack_.IsAttacking())
+            // 回避状態はアニメ再生時間を基準に必ず終了させる
+            // （攻撃状態フラグに依存すると、遷移が詰まって上書き/停止に見えることがあるため）
+            if (actionTimer_ >= animDuration)
             {
+                // 回避終了前に状態を保持し、回避攻撃時だけ専用の後隙開始処理を行う
+                const bool wasDodgeAttackMotion = isDodgeAttackMotionActive_;
+
                 isDodging_ = false;
+                isDodgeMirrorActive_ = false;
+                isBackDodgeFlipActive_ = false;
                 actionTimer_ = 0.0f;
+
+                if (wasDodgeAttackMotion)
+                {
+                    // 回避攻撃はモーションが完全終了してから0.5秒の後隙を開始する
+                    attackRecoveryTimer_ = kDodgeAttackRecoveryDuration;
+                    appliedDodgeAttackRecoveryThisFrame = true;
+                    isDodgeAttackMotionActive_ = false;
+                }
 
                 if (isGrounded_)
                 {
-                    playerAnimation_.SwitchAnimation(false, modelLoaded_);
+                    // 回避終了時点の入力を使って、移動/待機アニメへ即時復帰する
+                    const bool moveForwardInputNow = CheckHitKey(KEY_INPUT_W) != 0;
+                    const bool moveBackInputNow = CheckHitKey(KEY_INPUT_S) != 0;
+                    const bool moveLeftInputNow = CheckHitKey(KEY_INPUT_A) != 0;
+                    const bool moveRightInputNow = CheckHitKey(KEY_INPUT_D) != 0;
+                    const bool isMovingNow = moveForwardInputNow || moveBackInputNow || moveLeftInputNow || moveRightInputNow;
+                    playerAnimation_.SwitchMovementAnimation(
+                        modelLoaded_,
+                        isLockOnActive,
+                        moveForwardInputNow,
+                        moveBackInputNow,
+                        moveLeftInputNow,
+                        moveRightInputNow,
+                        isMovingNow);
                 }
             }
         }
@@ -516,14 +515,18 @@ void Player::Update(float cameraYaw)
         // モデル位置の設定
         if (modelHandle_ >= 0)
         {
+            // 左回避だけ右回避アニメを左右反転して使う
+            const float dodgeScaleX = (isDodging_ && isDodgeMirrorActive_) ? -kModelScale : kModelScale;
+            MV1SetScale(modelHandle_, VGet(dodgeScaleX, kModelScale, kModelScale));
+
             if (isJumping_)
             {
                 MV1SetPosition(modelHandle_, position_);
-                MV1SetRotationXYZ(modelHandle_, VGet(0.0f, modelRotationY_, 0.0f));
+                MV1SetRotationXYZ(modelHandle_, VGet(0.0f, GetRenderRotationY(), 0.0f));
             }
             else if (isDodging_)
             {
-                MV1SetRotationXYZ(modelHandle_, VGet(0.0f, modelRotationY_, 0.0f));
+                MV1SetRotationXYZ(modelHandle_, VGet(0.0f, GetRenderRotationY(), 0.0f));
             }
         }
     }
@@ -575,6 +578,12 @@ void Player::Update(float cameraYaw)
     const bool hasMoveKeyInput = (currentKeyInput & (2 | 4 | 8 | 16)) != 0;
     const bool ctrlPressed = (currentKeyInput & 32) && !(previousKeyInput_ & 32);
     const bool qPressed = (currentKeyInput & 64) && !(previousKeyInput_ & 64);
+
+    // ロックオン移動アニメを方向別に切り替えるための入力状態
+    const bool moveForwardInput = (currentKeyInput & 2) != 0;
+    const bool moveBackInput = (currentKeyInput & 4) != 0;
+    const bool moveLeftInput = (currentKeyInput & 8) != 0;
+    const bool moveRightInput = (currentKeyInput & 16) != 0;
 
     int currentAttackInput = 0;
     if ((GetMouseInput() & MOUSE_INPUT_LEFT) != 0)
@@ -639,7 +648,7 @@ void Player::Update(float cameraYaw)
         && isGrounded_
         && attackRecoveryTimer_ <= 0.0f;
 
-    // 長押しエリアル始動攻撃（1段目のみ）
+    // 長押しエリアル始動攻撃（1段目のみ）"
     const bool canStartAerialStarter =
         attackHeld
         && !longPressAttackTriggered_
@@ -695,6 +704,8 @@ void Player::Update(float cameraYaw)
         isAirAttackLocked_ = false;
         pendingDodgeAttackRecovery_ = true;
         isAerialStarterAttack_ = false;
+        // 回避攻撃専用の移動禁止状態を開始する
+        isDodgeAttackMotionActive_ = true;
 
         // 回避中の向きをそのまま使って回避攻撃を出す
         attack_.ExecuteDodgeAttack();
@@ -720,13 +731,16 @@ void Player::Update(float cameraYaw)
     }
     else if (canStartAerialStarter)
     {
-        // 左クリック長押し: コンボ1段目のみを始動（エリアル打ち上げ用）
+        // 左クリック長押し: 打ち上げ攻撃アニメを再生してエリアル始動を行う
         pendingDodgeAttackRecovery_ = false;
         isAerialStarterAttack_ = true;
         longPressAttackTriggered_ = true;
+        pendingCombo_ = false;
 
+        // 既存の攻撃状態管理と当たり判定を維持するため、1段目相当として扱う
+        comboStep_ = 1;
         attack_.ExecuteWeakAttack();
-        playerAnimation_.PlayComboSegment(0, isGrounded_, position_, isAirAttackLocked_, airAttackLockPosition_, comboStep_, attack_);
+        playerAnimation_.PlayLaunchAttack();
 
         if (!isGrounded_)
         {
@@ -777,7 +791,13 @@ void Player::Update(float cameraYaw)
     {
         // アクション中でも違和感が出ない範囲で少しだけ移動を許可
         // ただしダッシュ攻撃中は踏み込み方向を固定したいので手動移動は止める
-        if (isMoving && !isJumping_ && !isAirAttackLocked_ && (isDodging_ || isAttackAnimating) && !isDashAttackAnimating)
+        // また回避攻撃モーション中は完全に移動禁止にする
+        if (isMoving
+            && !isJumping_
+            && !isAirAttackLocked_
+            && (isDodging_ || isAttackAnimating)
+            && !isDashAttackAnimating
+            && !isDodgeAttackMotionActive_)
         {
             move.x /= length;
             move.z /= length;
@@ -788,7 +808,7 @@ void Player::Update(float cameraYaw)
         }
     }
 
-    // 左Ctrl単体で後方回避、WASD入力+左Ctrlで前方回避
+    // 左Ctrl単体でニュートラル回避、WASD入力+左Ctrlで前方回避
     if (ctrlPressed && !isDodging_ && !attack_.IsAttacking() && comboStep_ == 0 && isGrounded_ && attackRecoveryTimer_ <= 0.0f)
     {
         queuedDodgeAttack_ = false;
@@ -799,19 +819,54 @@ void Player::Update(float cameraYaw)
         {
             isDodging_ = true;
             actionTimer_ = 0.0f;
+            isDodgeMirrorActive_ = false;
+            isBackDodgeFlipActive_ = false;
 
-            // 入力方向(カメラ基準)へ向きを合わせてから前方回避する
-            if (length > 0.0f)
+            // ロックオン中はニュートラル/右/前方/後方の判定に使う
+            const bool moveRightHeld = CheckHitKey(KEY_INPUT_D) != 0;
+            const bool moveLeftHeld = CheckHitKey(KEY_INPUT_A) != 0;
+            const bool moveForwardHeld = CheckHitKey(KEY_INPUT_W) != 0;
+            const bool moveBackHeld = CheckHitKey(KEY_INPUT_S) != 0;
+
+            // 入力方向(カメラ基準)へ向きを合わせてから回避する
+            // ロックオン中の左右・後方回避は向きを回し過ぎると崩れるため、正面向きを維持する
+            if (length > 0.0f && !(isLockOnActive && (moveRightHeld || moveLeftHeld || moveBackHeld)))
             {
                 const float moveX = move.x / length;
                 const float moveZ = move.z / length;
                 modelRotationY_ = static_cast<float>(std::atan2(moveX, moveZ)) + kDefaultRotationY;
             }
 
+            // ロックオン中はニュートラル/右/前方を明示し、左は左回避専用アニメを使う
+            int dodgeAnimIndex = playerAnimation_.GetDodgeForwardAnimIndex();
+            if (isLockOnActive)
+            {
+                if (moveRightHeld && !moveLeftHeld)
+                {
+                    dodgeAnimIndex = playerAnimation_.GetDodgeLockOnRightAnimIndex();
+                }
+                else if (moveLeftHeld && !moveRightHeld)
+                {
+                    // 左回避は新規の左回避アニメを使う
+                    dodgeAnimIndex = playerAnimation_.GetDodgeLockOnLeftAnimIndex();
+                }
+                else if (moveBackHeld)
+                {
+                    // S後方回避はニュートラル回避アニメを使い、見た目の前後を補正する
+                    dodgeAnimIndex = playerAnimation_.GetDodgeNeutralAnimIndex();
+                    isBackDodgeFlipActive_ = true;
+                }
+                else if (moveForwardHeld)
+                {
+                    dodgeAnimIndex = playerAnimation_.GetDodgeForwardAnimIndex();
+                }
+            }
+
             if (modelHandle_ >= 0)
             {
+                MV1SetScale(modelHandle_, VGet(kModelScale, kModelScale, kModelScale));
                 MV1SetPosition(modelHandle_, position_);
-                MV1SetRotationXYZ(modelHandle_, VGet(0.0f, modelRotationY_, 0.0f));
+                MV1SetRotationXYZ(modelHandle_, VGet(0.0f, GetRenderRotationY(), 0.0f));
             }
 
             // 回避開始直後の一歩を入れて、ラグ感を減らす
@@ -823,7 +878,7 @@ void Player::Update(float cameraYaw)
                 position_.z += moveZ * moveSpeed_ * (kDodgeMoveScale * 1.2f);
             }
 
-            playerAnimation_.PlayActionAnimation(playerAnimation_.GetDodgeForwardAnimIndex(), kDodgeAnimDuration);
+            playerAnimation_.PlayActionAnimation(dodgeAnimIndex, kDodgeAnimDuration);
 
             previousKeyInput_ = currentKeyInput;
             return;
@@ -831,15 +886,18 @@ void Player::Update(float cameraYaw)
         else
         {
             isDodging_ = true;
+            isDodgeMirrorActive_ = false;
+            isBackDodgeFlipActive_ = false;
             actionTimer_ = 0.0f;
 
             if (modelHandle_ >= 0)
             {
+                MV1SetScale(modelHandle_, VGet(kModelScale, kModelScale, kModelScale));
                 MV1SetPosition(modelHandle_, position_);
-                MV1SetRotationXYZ(modelHandle_, VGet(0.0f, modelRotationY_, 0.0f));
+                MV1SetRotationXYZ(modelHandle_, VGet(0.0f, GetRenderRotationY(), 0.0f));
             }
 
-            playerAnimation_.PlayActionAnimation(playerAnimation_.GetDodgeBackAnimIndex(), kDodgeAnimDuration);
+            playerAnimation_.PlayActionAnimation(playerAnimation_.GetDodgeNeutralAnimIndex(), kDodgeAnimDuration);
 
             previousKeyInput_ = currentKeyInput;
             return;
@@ -856,10 +914,8 @@ void Player::Update(float cameraYaw)
         verticalVelocity_ = jumpStartVelocity_;
         jumpHeight_ = 0.0f;
 
-        const int jumpAnimIndex = playerAnimation_.GetJumpAnimIndex();
-        const float jumpTotal = playerAnimation_.GetAnimTotalTime(jumpAnimIndex);
-        const float jumpHalf = (jumpTotal > 0.0f) ? (jumpTotal * 0.5f) : 0.0f;
-        playerAnimation_.PlaySegment(jumpAnimIndex, 0.0f, jumpHalf, kJumpRiseAnimDuration, false);
+        // ジャンプ上昇区間の再生はアニメ管理側に委譲する
+        playerAnimation_.PlayJumpRise();
 
         previousKeyInput_ = currentKeyInput;
     }
@@ -875,11 +931,13 @@ void Player::Update(float cameraYaw)
         position_.x += move.x * moveSpeed_ * moveScale;
         position_.z += move.z * moveSpeed_ * moveScale;
 
+        // 左右移動の見た目を以前の挙動に戻すため、向き更新は従来どおり常時行う
         modelRotationY_ = static_cast<float>(std::atan2(move.x, move.z)) + kDefaultRotationY;
     }
 
     // 非攻撃時の空中アニメ維持 / 地上アニメ復帰
-    if (!attack_.IsAttacking() && comboStep_ == 0)
+    // 回避中は回避アニメを維持したいので、このブロックで移動/待機へ切り替えない
+    if (!attack_.IsAttacking() && comboStep_ == 0 && !isDodging_)
     {
         const int jumpAnimIndex = playerAnimation_.GetJumpAnimIndex();
         if (!isGrounded_ && !isDodging_)
@@ -889,28 +947,42 @@ void Player::Update(float cameraYaw)
                 && playerAnimation_.GetCurrentAnimIndex() == jumpAnimIndex
                 && modelHandle_ >= 0)
             {
-                playerAnimation_.SetCurrentTime(kJumpFallHoldFrame);
+                // 落下保持フレーム設定はアニメ管理側に委譲する
+                playerAnimation_.HoldJumpFallFrame();
             }
         }
         else
         {
             if (isFallingAnimActive_)
             {
-                if (PlayJumpLandingFromHold())
+                if (playerAnimation_.PlayJumpLandingFromHold())
                 {
                     isFallingAnimActive_ = false;
                 }
                 else
                 {
                     isFallingAnimActive_ = false;
-                    playerAnimation_.SwitchAnimation(isMoving, modelLoaded_);
+                    // 着地後はロックオン状態に応じて待機/移動アニメを選び直す
+                    playerAnimation_.SwitchMovementAnimation(modelLoaded_, isLockOnActive, moveForwardInput, moveBackInput, moveLeftInput, moveRightInput, isMoving);
                 }
             }
             else if (!(playerAnimation_.GetCurrentAnimIndex() == jumpAnimIndex && playerAnimation_.IsPlaying()))
             {
-                playerAnimation_.SwitchAnimation(isMoving, modelLoaded_);
+                // 通常待機/移動とロックオン移動をここで統一的に切り替える
+                playerAnimation_.SwitchMovementAnimation(modelLoaded_, isLockOnActive, moveForwardInput, moveBackInput, moveLeftInput, moveRightInput, isMoving);
             }
         }
+    }
+
+    // ロックオン中に攻撃や回避などの行動が終わった直後は、向きを敵方向へ再同期する
+    // これにより、行動遷移後に反転が途切れて見えたり移動方向が乱れる状態を抑える
+    const bool isInActionNow = isDodging_ || isJumping_ || attack_.IsAttacking() || comboStep_ > 0;
+    if (isLockOnActive && wasInActionAtFrameStart && !isInActionNow)
+    {
+        modelRotationY_ = cameraYaw + kDefaultRotationY;
+
+        // 行動終了直後の1フレームだけ反転維持フラグを立てて、切り替えの瞬間を目立たなくする
+        forceLockOnFlipThisFrame = true;
     }
 
     // 入力履歴更新
@@ -925,12 +997,20 @@ void Player::Update(float cameraYaw)
         playerAnimation_.Update();
     }
 
+    // 何らかの遷移競合で地上のループ再生が止まった場合はここで復旧する
+    if (modelLoaded_
+        && isGrounded_
+        && !isJumping_
+        && !isDodging_
+        && !attack_.IsAttacking()
+        && comboStep_ == 0
+        && !playerAnimation_.IsPlaying())
+    {
+        playerAnimation_.SwitchMovementAnimation(modelLoaded_, isLockOnActive, moveForwardInput, moveBackInput, moveLeftInput, moveRightInput, isMoving);
+    }
+
     // エリアル始動フラグは1段目中のみ保持する
     if (isAerialStarterAttack_ && comboStep_ != 1)
-    {
-        isAerialStarterAttack_ = false;
-    }
-    if (!attack_.IsAttacking() && comboStep_ == 0)
     {
         isAerialStarterAttack_ = false;
     }
@@ -939,7 +1019,11 @@ void Player::Update(float cameraYaw)
     const bool isAttackingAfterUpdate = attack_.IsAttacking() || comboStep_ > 0;
     if (wasAttackingAtFrameStart && !isAttackingAfterUpdate)
     {
-        attackRecoveryTimer_ = pendingDodgeAttackRecovery_ ? kDodgeAttackRecoveryDuration : kNormalAttackRecoveryDuration;
+        // 回避攻撃中はモーション終了時に後隙を開始するため、ここでは上書きしない
+        if (!isDodgeAttackMotionActive_ && !appliedDodgeAttackRecoveryThisFrame)
+        {
+            attackRecoveryTimer_ = pendingDodgeAttackRecovery_ ? kDodgeAttackRecoveryDuration : kNormalAttackRecoveryDuration;
+        }
         pendingDodgeAttackRecovery_ = false;
     }
 
@@ -979,14 +1063,15 @@ void Player::Update(float cameraYaw)
     {
         if (isFallingAnimActive_)
         {
-            if (PlayJumpLandingFromHold())
+            if (playerAnimation_.PlayJumpLandingFromHold())
             {
                 isFallingAnimActive_ = false;
             }
             else
             {
                 isFallingAnimActive_ = false;
-                playerAnimation_.SwitchAnimation(isMoving, modelLoaded_);
+                // 着地後はロックオン状態に応じて待機/移動アニメを選び直す
+                playerAnimation_.SwitchMovementAnimation(modelLoaded_, isLockOnActive, moveForwardInput, moveBackInput, moveLeftInput, moveRightInput, isMoving);
             }
         }
     }
@@ -995,13 +1080,15 @@ void Player::Update(float cameraYaw)
     if (isGrounded_
         && !isFallingAnimActive_
         && !isJumping_
+        && !isDodging_
         && !attack_.IsAttacking() && comboStep_ == 0)
     {
         const int jumpAnimIndex = playerAnimation_.GetJumpAnimIndex();
         if (playerAnimation_.GetCurrentAnimIndex() == jumpAnimIndex
             && !playerAnimation_.IsPlaying())
         {
-            playerAnimation_.SwitchAnimation(isMoving, modelLoaded_);
+            // ジャンプアニメ終了後の復帰先もロックオン移動を考慮する
+            playerAnimation_.SwitchMovementAnimation(modelLoaded_, isLockOnActive, moveForwardInput, moveBackInput, moveLeftInput, moveRightInput, isMoving);
         }
     }
 
@@ -1032,7 +1119,9 @@ void Player::Update(float cameraYaw)
             MV1SetPosition(modelHandle_, position_);
         }
 
-        MV1SetRotationXYZ(modelHandle_, VGet(0.0f, modelRotationY_, 0.0f));
+        // スケールは既定値で固定する
+        MV1SetScale(modelHandle_, VGet(kModelScale, kModelScale, kModelScale));
+        MV1SetRotationXYZ(modelHandle_, VGet(0.0f, GetRenderRotationY(), 0.0f));
     }
 }
 
@@ -1173,10 +1262,8 @@ void Player::StartAerialFollowJump(float targetY)
     isFollowingAerialTarget_ = true;
     aerialTargetY_ = targetY;
 
-    const int jumpAnimIndex = playerAnimation_.GetJumpAnimIndex();
-    const float jumpTotal = playerAnimation_.GetAnimTotalTime(jumpAnimIndex);
-    const float jumpHalf = (jumpTotal > 0.0f) ? (jumpTotal * 0.5f) : 0.0f;
-    playerAnimation_.PlaySegment(jumpAnimIndex, 0.0f, jumpHalf, kJumpRiseAnimDuration, false);
+    // ジャンプ上昇区間の再生はアニメ管理側に委譲する
+    playerAnimation_.PlayJumpRise();
 }
 
 // 攻撃経過時間取得

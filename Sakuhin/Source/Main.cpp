@@ -154,7 +154,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
         if (cameraPitch > kCameraMaxPitch) cameraPitch = kCameraMaxPitch;
 
         // çXêV
-        playerManager.Update(cameraYaw);
+        playerManager.Update(cameraYaw, isLockOnActive);
         enemyManager.Update(
             playerManager.GetPlayerPosition(),
             playerManager.GetPlayerFacingDirection(),

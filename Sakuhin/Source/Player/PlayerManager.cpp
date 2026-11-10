@@ -21,16 +21,13 @@ void PlayerManager::Initialize()
     modelLoaded_ = false;
     _tcscpy_s(loadedModelPath_, _T("Load Failed"));
 
-    // 相対パス候補を順番に試す
+    // 相対パス候補を順に試す
+    // 新規Xファイルを優先して読み込む
     const TCHAR* relativeCandidates[] =
     {
         _T("Source/Images/Player/Player.x"),
         _T("../Source/Images/Player/Player.x"),
-        _T("../../Source/Images/Player/Player.x"),
-        // .x が読み込めない環境向けのフォールバック
-        _T("Source/Images/Player/Player.fbx"),
-        _T("../Source/Images/Player/Player.fbx"),
-        _T("../../Source/Images/Player/Player.fbx")
+        _T("../../Source/Images/Player/Player.x")
     };
 
     for (const auto& path : relativeCandidates)
@@ -63,12 +60,6 @@ void PlayerManager::Initialize()
 
     if (!FileExists(absolutePath))
     {
-        // .x が見つからない場合は .fbx も試す
-        _stprintf_s(absolutePath, _T("%s\\..\\..\\Source\\Images\\Player\\Player.fbx"), exePath);
-    }
-
-    if (!FileExists(absolutePath))
-    {
         return;
     }
 
@@ -81,9 +72,10 @@ void PlayerManager::Initialize()
 }
 
 // プレイヤー更新
-void PlayerManager::Update(float cameraYaw)
+void PlayerManager::Update(float cameraYaw, bool isLockOnActive)
 {
-    player_.Update(cameraYaw);
+    // ロックオン状態を渡して、プレイヤー側で移動アニメの分岐に使う
+    player_.Update(cameraYaw, isLockOnActive);
 }
 
 // プレイヤー描画

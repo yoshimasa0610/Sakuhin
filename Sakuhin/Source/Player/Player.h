@@ -19,7 +19,7 @@ public:
     bool LoadModel(const TCHAR* modelPath);
 
     // フレーム更新（cameraYaw はカメラの水平角）
-    void Update(float cameraYaw);
+    void Update(float cameraYaw, bool isLockOnActive);
 
     // 描画
     void Draw() const;
@@ -110,6 +110,15 @@ private:
 
     // 空中攻撃時のふわふわ上昇トリガー用
     int prevComboStepForAirFloat_;
+
+    // ロックオン左回避を右回避アニメ反転で再生するためのフラグ
+    bool isDodgeMirrorActive_;
+
+    // ロックオン後方回避の見た目を前後反転補正するためのフラグ
+    bool isBackDodgeFlipActive_;
+
+    // 回避攻撃モーション中かどうか（移動禁止と後隙開始タイミング制御に使用）
+    bool isDodgeAttackMotionActive_;
 
     // 攻撃状態管理とアニメ管理
     Attack attack_;

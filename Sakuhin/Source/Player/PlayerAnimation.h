@@ -22,6 +22,9 @@ public:
     // 待機・移動のループ切替
     void SwitchAnimation(bool useWalkAnimation, bool modelLoaded);
 
+    // ロックオン時を含む移動ループ切替
+    void SwitchMovementAnimation(bool modelLoaded, bool isLockOnActive, bool moveForward, bool moveBack, bool moveLeft, bool moveRight, bool isMoving);
+
     // 単発アクション再生（回避など）
     void PlayActionAnimation(int animIndex, float duration);
 
@@ -33,6 +36,9 @@ public:
 
     // 引き寄せ攻撃再生
     void PlayPullAttack();
+
+    // 打ち上げ攻撃再生
+    void PlayLaunchAttack();
 
     // 通常攻撃コンボ段の再生
     void PlayComboSegment(int step,
@@ -62,10 +68,33 @@ public:
     int GetCurrentAnimIndex() const;
     void SetCurrentTime(float time);
 
+    // ロックオン時の描画向き補正込みヨー角を計算する
+    float GetRenderRotationY(float baseRotationY, bool isLockOnActive, bool isDodging, bool forceLockOnFlip) const;
+
+    // 現在再生中アニメが描画向き反転対象かどうか
+    bool ShouldFlipRenderFacing() const;
+
+    // ロックオン横移動アニメ専用の描画向き補正量を取得する
+    float GetLockOnStrafeRenderYawOffset() const;
+
     // 主要アニメーション番号取得
     int GetJumpAnimIndex() const;
-    int GetDodgeBackAnimIndex() const;
+    int GetDodgeNeutralAnimIndex() const;
     int GetDodgeForwardAnimIndex() const;
+    int GetDodgeLockOnRightAnimIndex() const;
+    int GetDodgeLockOnLeftAnimIndex() const;
+
+    // ジャンプ上昇区間（前半）を再生する
+    void PlayJumpRise();
+
+    // ジャンプ落下区間（後半）を再生する
+    bool PlayJumpFallHalf();
+
+    // ジャンプ落下保持位置から着地残り区間を再生する
+    bool PlayJumpLandingFromHold();
+
+    // ジャンプ落下保持フレームへ再生位置を固定する
+    void HoldJumpFallFrame();
 
 private:
     // DxLibアニメ再生本体
@@ -79,9 +108,17 @@ private:
     int walkAnimIndex_;
     int idleAnimIndex_;
     int jumpAnimIndex_;
-    int dodgeBackAnimIndex_;
+    int dodgeNeutralAnimIndex_;
     int dodgeForwardAnimIndex_;
+    int dodgeLockOnRightAnimIndex_;
+    int dodgeLockOnLeftAnimIndex_;
     int dashAttackAnimIndex_;
+    int strongAttackAnimIndex_;
     int dodgeAttackAnimIndex_;
     int pullAttackAnimIndex_;
+    int lockOnMoveRightAnimIndex_;
+    int lockOnMoveLeftAnimIndex_;
+    int lockOnMoveForwardAnimIndex_;
+    int lockOnMoveBackAnimIndex_;
+    int launchAttackAnimIndex_;
 };

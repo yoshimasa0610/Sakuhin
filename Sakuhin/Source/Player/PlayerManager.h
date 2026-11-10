@@ -11,7 +11,7 @@ public:
     void Initialize();
 
     // 更新
-    void Update(float cameraYaw);
+    void Update(float cameraYaw, bool isLockOnActive);
 
     // 描画
     void Draw() const;
