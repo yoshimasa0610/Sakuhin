@@ -58,6 +58,20 @@ namespace
     constexpr float kAirAttackFallGravityScale = 0.24f;
     constexpr float kAirAttackLiftVelocity = 82.0f;
 
+    // 右クリック強攻撃（三日月斬撃）関連
+    constexpr float kHeavyAttackRecoveryDuration = 0.35f;
+    // 斬撃を発射するタイミング（アニメ経過時間・秒）
+    // 腕を振った瞬間（アニメ中盤）に発生させたいので、この数値を変えることで
+    // 発生タイミングを前後にずらせる（PlayerAttack.cpp の kHeavyAttackDuration が基準）
+    constexpr float kSlashSpawnTime = 0.6f;
+    // 斬撃の飛行速度・寿命・当たり半径
+    constexpr float kSlashSpeed = 24.0f;
+    constexpr float kSlashLifeTime = 0.8f;
+    constexpr float kSlashHitRadius = 48.0f;
+    // 斬撃の見た目サイズ（三日月の幅と厚み）
+    constexpr float kSlashWidth = 70.0f;
+    constexpr float kSlashHeight = 90.0f;
+
     // プレイヤーの攻撃判定を描画する
     void DrawAttackHitboxes(const VECTOR& position, const VECTOR& facingDirection, AttackType currentAttack, int comboStep, float attackElapsedTime)
     {
@@ -160,6 +174,7 @@ Player::Player()
     , dodgeAttackGraceTimer_(0.0f)
     , attackRecoveryTimer_(0.0f)
     , pendingDodgeAttackRecovery_(false)
+    , pendingHeavyAttackRecovery_(false)
     , queuedDodgeAttack_(false)
     , attackHoldTimer_(0.0f)
     , wasAttackHeld_(false)
@@ -201,6 +216,7 @@ void Player::Initialize()
     dodgeAttackGraceTimer_ = 0.0f;
     attackRecoveryTimer_ = 0.0f;
     pendingDodgeAttackRecovery_ = false;
+    pendingHeavyAttackRecovery_ = false;
     queuedDodgeAttack_ = false;
     attackHoldTimer_ = 0.0f;
     wasAttackHeld_ = false;
@@ -216,6 +232,12 @@ void Player::Initialize()
     isDodgeMirrorActive_ = false;
     isBackDodgeFlipActive_ = false;
     isDodgeAttackMotionActive_ = false;
+
+    for (auto& slash : slashProjectiles_)
+    {
+        slash = SlashProjectile();
+    }
+    heavyAttackSlashSpawned_ = false;
 }
 
 // モデル読み込み
@@ -590,9 +612,16 @@ void Player::Update(float cameraYaw, bool isLockOnActive)
     {
         currentAttackInput |= 1;
     }
+    if ((GetMouseInput() & MOUSE_INPUT_RIGHT) != 0)
+    {
+        currentAttackInput |= 2;
+    }
     const bool attackPressed = (currentAttackInput & 1) && !(previousMouseInput_ & 1);
     const bool attackHeld = (currentAttackInput & 1) != 0;
     const bool attackReleased = !(currentAttackInput & 1) && (previousMouseInput_ & 1);
+
+    // 右クリックで強攻撃（三日月斬撃）を発動する
+    const bool heavyAttackPressed = (currentAttackInput & 2) && !(previousMouseInput_ & 2);
 
     // Shift を押しながら移動入力がある間だけダッシュ扱いにする
     const bool isDashing = isShiftPressed
@@ -659,6 +688,15 @@ void Player::Update(float cameraYaw, bool isLockOnActive)
         && isGrounded_
         && attackRecoveryTimer_ <= 0.0f;
 
+    // 右クリック強攻撃（三日月斬撃）: 地上で行動中でなければ発動できる
+    const bool shouldTriggerHeavyAttack =
+        heavyAttackPressed
+        && !isDodging_
+        && !attack_.IsAttacking()
+        && comboStep_ == 0
+        && isGrounded_
+        && attackRecoveryTimer_ <= 0.0f;
+
     // 短押し（閾値未満で離した）で通常1段目を開始
     const bool shouldStartNormalComboFromShortClick =
         attackReleased
@@ -710,6 +748,29 @@ void Player::Update(float cameraYaw, bool isLockOnActive)
         // 回避中の向きをそのまま使って回避攻撃を出す
         attack_.ExecuteDodgeAttack();
         playerAnimation_.PlayDodgeAttack();
+    }
+    else if (shouldTriggerHeavyAttack)
+    {
+        queuedDodgeAttack_ = false;
+        canDodgeAttack_ = false;
+        dodgeAttackGraceTimer_ = 0.0f;
+        pendingCombo_ = false;
+        isAirAttackLocked_ = false;
+        isAerialStarterAttack_ = false;
+        pendingDodgeAttackRecovery_ = false;
+        pendingHeavyAttackRecovery_ = true;
+
+        // 入力中の移動方向があればその方向へ、無ければ現在の向きのまま出す
+        if (length > 0.0f)
+        {
+            const float moveX = move.x / length;
+            const float moveZ = move.z / length;
+            modelRotationY_ = static_cast<float>(std::atan2(moveX, moveZ)) + kDefaultRotationY;
+        }
+
+        attack_.ExecuteHeavyAttack();
+        playerAnimation_.PlayHeavyAttack();
+        heavyAttackSlashSpawned_ = false;
     }
     else if (qPressed
         && attackRecoveryTimer_ <= 0
@@ -921,17 +982,22 @@ void Player::Update(float cameraYaw, bool isLockOnActive)
     }
 
     // 地上・空中移動
-    if (isMoving && !isDodging_ && !isAttackAnimating && attackRecoveryTimer_ <= 0.0f)
+    if (isMoving && !isDodging_ && !isAttackAnimating)
     {
         move.x /= length;
         move.z /= length;
 
-        // Shift中は歩きモーションのまま速度だけ上げてダッシュする
-        const float moveScale = (isShiftPressed && isGrounded_) ? kDashMoveScale : 1.0f;
-        position_.x += move.x * moveSpeed_ * moveScale;
-        position_.z += move.z * moveSpeed_ * moveScale;
+        // 攻撃後隙中は移動量の加算のみ止めて、位置が進まないようにする
+        if (attackRecoveryTimer_ <= 0.0f)
+        {
+            // Shift中は歩きモーションのまま速度だけ上げてダッシュする
+            const float moveScale = (isShiftPressed && isGrounded_) ? kDashMoveScale : 1.0f;
+            position_.x += move.x * moveSpeed_ * moveScale;
+            position_.z += move.z * moveSpeed_ * moveScale;
+        }
 
-        // 左右移動の見た目を以前の挙動に戻すため、向き更新は従来どおり常時行う
+        // 左右移動の見た目を以前の挙動に戻すため、向き更新は後隙中も含めて常時行う
+        // （ここを後隙でスキップすると、攻撃終了直後の数フレームだけ向き補正が途切れて見える）
         modelRotationY_ = static_cast<float>(std::atan2(move.x, move.z)) + kDefaultRotationY;
     }
 
@@ -974,17 +1040,6 @@ void Player::Update(float cameraYaw, bool isLockOnActive)
         }
     }
 
-    // ロックオン中に攻撃や回避などの行動が終わった直後は、向きを敵方向へ再同期する
-    // これにより、行動遷移後に反転が途切れて見えたり移動方向が乱れる状態を抑える
-    const bool isInActionNow = isDodging_ || isJumping_ || attack_.IsAttacking() || comboStep_ > 0;
-    if (isLockOnActive && wasInActionAtFrameStart && !isInActionNow)
-    {
-        modelRotationY_ = cameraYaw + kDefaultRotationY;
-
-        // 行動終了直後の1フレームだけ反転維持フラグを立てて、切り替えの瞬間を目立たなくする
-        forceLockOnFlipThisFrame = true;
-    }
-
     // 入力履歴更新
     previousMouseInput_ = currentAttackInput;
     previousKeyInput_ = currentKeyInput;
@@ -995,6 +1050,30 @@ void Player::Update(float cameraYaw, bool isLockOnActive)
     if (!animationUpdatedInAction)
     {
         playerAnimation_.Update();
+    }
+
+    // 強攻撃（三日月斬撃）のアニメ経過が一定に達したら、1回だけ斬撃を発射する
+    if (attack_.GetCurrentAttack() == AttackType::HeavyAttack
+        && !heavyAttackSlashSpawned_
+        && attack_.GetAttackDuration() >= kSlashSpawnTime)
+    {
+        SpawnSlashProjectile();
+        heavyAttackSlashSpawned_ = true;
+    }
+
+    // 斬撃の飛行・寿命管理
+    UpdateSlashProjectiles(deltaTime);
+
+    // ロックオン中に攻撃や回避などの行動が終わった直後は、向きを敵方向へ再同期する
+    // これにより、行動遷移後に反転が途切れて見えたり移動方向が乱れる状態を抑える
+    // サブシステム更新（comboStep_ の確定）後に判定することで、行動終了フレームを取りこぼさないようにする
+    const bool isInActionNow = isDodging_ || isJumping_ || attack_.IsAttacking() || comboStep_ > 0;
+    if (isLockOnActive && wasInActionAtFrameStart && !isInActionNow)
+    {
+        modelRotationY_ = cameraYaw + kDefaultRotationY;
+
+        // 行動終了直後の1フレームだけ反転維持フラグを立てて、切り替えの瞬間を目立たなくする
+        forceLockOnFlipThisFrame = true;
     }
 
     // 何らかの遷移競合で地上のループ再生が止まった場合はここで復旧する
@@ -1022,9 +1101,17 @@ void Player::Update(float cameraYaw, bool isLockOnActive)
         // 回避攻撃中はモーション終了時に後隙を開始するため、ここでは上書きしない
         if (!isDodgeAttackMotionActive_ && !appliedDodgeAttackRecoveryThisFrame)
         {
-            attackRecoveryTimer_ = pendingDodgeAttackRecovery_ ? kDodgeAttackRecoveryDuration : kNormalAttackRecoveryDuration;
+            if (pendingHeavyAttackRecovery_)
+            {
+                attackRecoveryTimer_ = kHeavyAttackRecoveryDuration;
+            }
+            else
+            {
+                attackRecoveryTimer_ = pendingDodgeAttackRecovery_ ? kDodgeAttackRecoveryDuration : kNormalAttackRecoveryDuration;
+            }
         }
         pendingDodgeAttackRecovery_ = false;
+        pendingHeavyAttackRecovery_ = false;
     }
 
     // アクション外での空中物理
@@ -1139,6 +1226,9 @@ void Player::Draw() const
 
     // 攻撃判定を可視化する
     DrawAttackHitboxes(position_, GetFacingDirection(), attack_.GetCurrentAttack(), comboStep_, attack_.GetAttackDuration());
+
+    // 三日月斬撃を描画する
+    DrawSlashProjectiles();
 
     attack_.Draw();
 }
@@ -1276,4 +1366,129 @@ float Player::GetAttackElapsedTime() const
 bool Player::IsAttacking() const
 {
     return attack_.IsAttacking();
+}
+
+// 現在飛行中の斬撃の本数取得
+int Player::GetActiveSlashCount() const
+{
+    int count = 0;
+    for (const auto& slash : slashProjectiles_)
+    {
+        if (slash.active)
+        {
+            ++count;
+        }
+    }
+    return count;
+}
+
+// 斬撃の固定配列の最大本数を取得する
+int Player::GetMaxSlashCount() const
+{
+    return kMaxSlashProjectiles;
+}
+
+// 指定インデックス（固定配列上）の斬撃の当たり判定情報を取得する
+bool Player::GetSlashHitInfo(int index, VECTOR& outCenter, float& outRadius) const
+{
+    if (index < 0 || index >= kMaxSlashProjectiles)
+    {
+        return false;
+    }
+
+    const SlashProjectile& slash = slashProjectiles_[index];
+    if (!slash.active)
+    {
+        return false;
+    }
+
+    outCenter = slash.position;
+    outRadius = kSlashHitRadius;
+    return true;
+}
+
+// 指定インデックス（固定配列上）の斬撃を消費する
+// 複数の敵にヒットしてよいため、非アクティブ化はせずヒット済みフラグのみ立てる
+void Player::ConsumeSlash(int index)
+{
+    if (index < 0 || index >= kMaxSlashProjectiles)
+    {
+        return;
+    }
+
+    slashProjectiles_[index].hit = true;
+}
+
+// 強攻撃の発射タイミングで三日月斬撃を1体生成する
+void Player::SpawnSlashProjectile()
+{
+    const VECTOR forward = GetFacingDirection();
+
+    for (auto& slash : slashProjectiles_)
+    {
+        if (slash.active)
+        {
+            continue;
+        }
+
+        slash.active = true;
+        slash.hit = false;
+        slash.direction = forward;
+        slash.rotationY = modelRotationY_;
+        slash.elapsedTime = 0.0f;
+        slash.position = VGet(
+            position_.x + forward.x * 90.0f,
+            position_.y + 95.0f,
+            position_.z + forward.z * 90.0f);
+        return;
+    }
+}
+
+// 斬撃の飛行・寿命を更新する
+void Player::UpdateSlashProjectiles(float deltaTime)
+{
+    for (auto& slash : slashProjectiles_)
+    {
+        if (!slash.active)
+        {
+            continue;
+        }
+
+        slash.position.x += slash.direction.x * kSlashSpeed;
+        slash.position.z += slash.direction.z * kSlashSpeed;
+        slash.elapsedTime += deltaTime;
+
+        if (slash.elapsedTime >= kSlashLifeTime)
+        {
+            slash.active = false;
+        }
+    }
+}
+
+// 三日月型の斬撃を描画する
+void Player::DrawSlashProjectiles() const
+{
+    const int slashColor = GetColor(170, 220, 255);
+
+    for (const auto& slash : slashProjectiles_)
+    {
+        if (!slash.active)
+        {
+            continue;
+        }
+
+        const VECTOR rightDir = VGet(slash.direction.z, 0.0f, -slash.direction.x);
+        const VECTOR up = VGet(0.0f, 1.0f, 0.0f);
+
+        // 三日月を簡易的に2枚の三角形（外側カーブ風）で表現する
+        const VECTOR top = VAdd(slash.position, VScale(up, kSlashHeight * 0.5f));
+        const VECTOR bottom = VAdd(slash.position, VScale(up, -kSlashHeight * 0.5f));
+        const VECTOR outer = VAdd(slash.position, VScale(rightDir, kSlashWidth * 0.5f));
+        const VECTOR outerFront = VAdd(outer, VScale(slash.direction, kSlashWidth * 0.3f));
+
+        DrawTriangle3D(top, bottom, outerFront, slashColor, TRUE);
+        DrawTriangle3D(top, outerFront, outer, slashColor, TRUE);
+
+        DrawSphere3D(slash.position, kSlashHitRadius, 8, slashColor, slashColor, FALSE);
+    }
 }

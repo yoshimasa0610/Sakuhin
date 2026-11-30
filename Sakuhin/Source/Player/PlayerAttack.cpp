@@ -4,6 +4,11 @@ namespace
 {
     // ダッシュ攻撃だけ見た目の再生速度低下に合わせて少し長く保持する
     constexpr float kDashAttackSlowScale = 1.8f;
+
+    // 強攻撃（三日月斬撃）の持続時間（秒）
+    // この数値を大きくするほど、強攻撃アニメの再生がゆっくりになる
+    // PlayerAnimation::PlayHeavyAttack() の duration と必ず同じ値にすること
+    constexpr float kHeavyAttackDuration = 2.0f;
 }
 
 // コンストラクタ
@@ -75,6 +80,14 @@ void Attack::ExecuteDodgeAttack()
     currentAttack_ = AttackType::DodgeAttack;
     attackTimer_ = 0.0f;
     attackDuration_ = 1.05f * kDashAttackSlowScale;
+}
+
+// 右クリックで出す強攻撃（三日月斬撃を飛ばす）開始
+void Attack::ExecuteHeavyAttack()
+{
+    currentAttack_ = AttackType::HeavyAttack;
+    attackTimer_ = 0.0f;
+    attackDuration_ = kHeavyAttackDuration;
 }
 
 // 攻撃キャンセル

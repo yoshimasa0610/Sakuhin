@@ -144,6 +144,30 @@ void PlayerManager::ApplyAerialFollowJump(float targetY)
     player_.StartAerialFollowJump(targetY);
 }
 
+// aŒ‚–{”æ“¾
+int PlayerManager::GetPlayerActiveSlashCount() const
+{
+    return player_.GetActiveSlashCount();
+}
+
+// aŒ‚‚ÌŒÅ’è”z—ñƒTƒCƒYæ“¾
+int PlayerManager::GetPlayerMaxSlashCount() const
+{
+    return player_.GetMaxSlashCount();
+}
+
+// aŒ‚‚Ì“–‚½‚è”»’èî•ñæ“¾
+bool PlayerManager::GetPlayerSlashHitInfo(int index, VECTOR& outCenter, float& outRadius) const
+{
+    return player_.GetSlashHitInfo(index, outCenter, outRadius);
+}
+
+// aŒ‚‚ÌÁ”ï
+void PlayerManager::ConsumePlayerSlash(int index)
+{
+    player_.ConsumeSlash(index);
+}
+
 // ƒ‚ƒfƒ‹“Ç‚İ‚İ¬”Û
 bool PlayerManager::IsPlayerModelLoaded() const
 {

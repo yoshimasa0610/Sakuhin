@@ -6,6 +6,7 @@ enum class AttackType
     StrongAttack,
     PullAttack,
     DodgeAttack,
+    HeavyAttack,
     None
 };
 
@@ -23,6 +24,7 @@ public:
     void ExecuteStrongAttack();
     void ExecutePullAttack();
     void ExecuteDodgeAttack();
+    void ExecuteHeavyAttack();
     void CancelAttack();
 
     AttackType GetCurrentAttack() const;

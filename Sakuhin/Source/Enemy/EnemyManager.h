@@ -36,6 +36,9 @@ public:
     // ロックオン用の注視位置を取得する
     VECTOR GetLockOnTargetPosition() const;
 
+    // 三日月斬撃（飛び道具）との当たり判定を行う
+    bool CheckSlashHit(const VECTOR& slashCenter, float slashRadius, const VECTOR& attackerPos);
+
 private:
     Enemy enemy_;
 

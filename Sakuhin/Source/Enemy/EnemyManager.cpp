@@ -311,3 +311,10 @@ VECTOR EnemyManager::GetLockOnTargetPosition() const
     const VECTOR enemyPosition = enemy_.GetPosition();
     return VGet(enemyPosition.x, enemyPosition.y + 110.0f, enemyPosition.z);
 }
+
+// O“úŒaŒ‚i”ò‚Ñ“¹‹ïj‚Æ‚Ì“–‚½‚è”»’è
+bool EnemyManager::CheckSlashHit(const VECTOR& slashCenter, float slashRadius, const VECTOR& attackerPos)
+{
+    constexpr float kSlashKnockback = 20.0f;
+    return enemy_.CheckAttackHit(slashCenter, slashRadius, attackerPos, kSlashKnockback);
+}

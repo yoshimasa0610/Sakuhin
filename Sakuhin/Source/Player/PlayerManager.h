@@ -36,6 +36,12 @@ public:
     // 敵打ち上げ後の追従ジャンプをプレイヤーへ適用
     void ApplyAerialFollowJump(float targetY);
 
+    // 三日月斬撃（強攻撃の飛び道具）の当たり判定クエリ
+    int GetPlayerActiveSlashCount() const;
+    int GetPlayerMaxSlashCount() const;
+    bool GetPlayerSlashHitInfo(int index, VECTOR& outCenter, float& outRadius) const;
+    void ConsumePlayerSlash(int index);
+
     // モデル読み込み状態
     bool IsPlayerModelLoaded() const;
     const TCHAR* GetLoadedModelPath() const;

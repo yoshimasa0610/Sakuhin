@@ -31,6 +31,9 @@ public:
     // ダッシュ攻撃再生
     void PlayDashAttack();
 
+    // 右クリック強攻撃（三日月斬撃）再生
+    void PlayHeavyAttack();
+
     // 回避攻撃再生
     void PlayDodgeAttack();
 

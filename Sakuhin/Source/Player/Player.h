@@ -54,6 +54,19 @@ public:
     // 攻撃中かどうか
     bool IsAttacking() const;
 
+    // 三日月斬撃の本数（当たり判定用）
+    int GetActiveSlashCount() const;
+
+    // 指定インデックス（固定配列上のインデックス）の斬撃の中心座標と半径を取得する
+    // 活性でなければ false を返す
+    bool GetSlashHitInfo(int index, VECTOR& outCenter, float& outRadius) const;
+
+    // スラッシュの最大本数（固定配列イテレート用）
+    int GetMaxSlashCount() const;
+
+    // 指定インデックスの斬撃をヒット済みにする（複数の敵にヒットしてよいため非アクティブ化はしない）
+    void ConsumeSlash(int index);
+
 private:
     // 基本座標・移動速度・見た目向き
     VECTOR position_;
@@ -90,6 +103,7 @@ private:
     // 攻撃後隙管理と回避攻撃後隙の切替フラグ
     float attackRecoveryTimer_;
     bool pendingDodgeAttackRecovery_;
+    bool pendingHeavyAttackRecovery_;
 
     // 回避中に入れた攻撃の先行入力バッファ
     bool queuedDodgeAttack_;
@@ -127,4 +141,24 @@ private:
     // 前フレーム入力（押下瞬間判定用）
     int previousMouseInput_;
     int previousKeyInput_;
+
+    // 右クリック強攻撃（三日月斬撃）管理
+    struct SlashProjectile
+    {
+        bool active = false;
+        VECTOR position = VGet(0.0f, 0.0f, 0.0f);
+        VECTOR direction = VGet(0.0f, 0.0f, 1.0f);
+        float rotationY = 0.0f;
+        float elapsedTime = 0.0f;
+        bool hit = false;
+    };
+
+    static constexpr int kMaxSlashProjectiles = 4;
+    SlashProjectile slashProjectiles_[kMaxSlashProjectiles];
+    // 強攻撃1回につき1度だけ斬撃を発射するためのフラグ
+    bool heavyAttackSlashSpawned_ = false;
+
+    void UpdateSlashProjectiles(float deltaTime);
+    void DrawSlashProjectiles() const;
+    void SpawnSlashProjectile();
 };

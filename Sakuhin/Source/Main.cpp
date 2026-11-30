@@ -171,6 +171,24 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
             playerManager.ApplyAerialFollowJump(aerialFollowTargetY);
         }
 
+        // 三日月斬撃（飛び道具）と敵の当たり判定
+        const int maxSlashCount = playerManager.GetPlayerMaxSlashCount();
+        for (int slashIndex = 0; slashIndex < maxSlashCount; ++slashIndex)
+        {
+            VECTOR slashCenter = VGet(0.0f, 0.0f, 0.0f);
+            float slashRadius = 0.0f;
+            if (!playerManager.GetPlayerSlashHitInfo(slashIndex, slashCenter, slashRadius))
+            {
+                continue;
+            }
+
+            if (enemyManager.CheckSlashHit(slashCenter, slashRadius, playerManager.GetPlayerPosition()))
+            {
+                // 複数の敵にヒットしてよいため、斬撃を非アクティブ化せずヒット済み扱いのみ行う
+                playerManager.ConsumePlayerSlash(slashIndex);
+            }
+        }
+
         const VECTOR playerPos = playerManager.GetPlayerPosition();
         VECTOR cameraTarget = VGet(playerPos.x, playerPos.y + kCameraTargetHeight, playerPos.z);
         VECTOR cameraPos = VGet(0.0f, 0.0f, 0.0f);

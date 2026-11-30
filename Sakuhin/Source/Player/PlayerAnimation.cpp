@@ -219,6 +219,15 @@ void PlayerAnimation::PlayDashAttack()
     animationController_.PlayOneShot(dashAttackAnimIndex_, duration);
 }
 
+// 右クリック強攻撃（三日月斬撃）のアニメーションを再生する
+void PlayerAnimation::PlayHeavyAttack()
+{
+    // Attack::ExecuteHeavyAttack() の kHeavyAttackDuration と必ず同じ値にすること
+    // この数値を大きくするほど、強攻撃アニメの再生がゆっくりになる
+    const float duration = 2.0f;
+    animationController_.PlayOneShot(strongAttackAnimIndex_, duration);
+}
+
 void PlayerAnimation::PlayDodgeAttack()
 {
     // 回避攻撃は指定のアニメーション番号1で再生する
@@ -325,11 +334,17 @@ void PlayerAnimation::UpdateAttackAnimation(bool modelLoaded,
     pendingCombo = false;
     attack.CancelAttack();
     isAirAttackLocked = false;
-    isFallingAnimActive = false;
 
     if (isGrounded)
     {
+        isFallingAnimActive = false;
         SwitchAnimation(false, modelLoaded);
+    }
+    else
+    {
+        // 空中でコンボが途中で終了した場合でも、段数に関わらず落下モーションへ切り替える
+        isFallingAnimActive = true;
+        PlayJumpFallHalf();
     }
 }
 
